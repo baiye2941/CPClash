@@ -1,6 +1,6 @@
 # cpclash M0 Spike 测试方案与低成本环境策略
 
-> 状态：讨论收敛稿，尚未执行。本文与 [architecture-and-performance-plan.md](./architecture-and-performance-plan.md) 及 [frontend-design-plan.md](./frontend-design-plan.md) 配套，定义 M0 前置技术探路实验（S1–S4）的具体测法、Docker/虚拟机替代方案、统一度量口径与阶段退出标准。
+> 状态：阶段 A 已完成（实测结果见 [m0-spike-report.md](./m0-spike-report.md)）；阶段 B/C 待执行。本文与 [architecture-and-performance-plan.md](./architecture-and-performance-plan.md) 及 [frontend-design-plan.md](./frontend-design-plan.md) 配套，定义 M0 前置技术探路实验（S1–S4）的具体测法、Docker/虚拟机替代方案、统一度量口径与阶段退出标准。
 >
 > 修订日期：2026-12-27。
 
@@ -171,11 +171,11 @@ flowchart LR
 ## 5. 分阶段退出标准
 
 ### 阶段 A（Linux 宿主机 + Docker）
-- [ ] S1 已在 Linux 宿主机实测完毕，明确 `TrayIdle` 采用销毁或隐藏窗口，并记录原生托盘表现。
-- [ ] S2 已在受限 Docker 环境完成 5 轮成对测试，给出默认采用子进程或 `concord-embed` 的数据依据。
-- [ ] 已锁定 `cpui` / `concord` 实验坐标与 `xtask` 驱动方式（Rust 1.100+ 已由 `rustc 1.101.0` 核实）。
-- [ ] S3 Linux Unix Socket（`SO_PEERCRED`）隔离、输入边界及用户态↔特权服务切换全部通过。
-- [ ] S4 Linux Docker TUN 20 次幂等循环、`Preparing`/`Active` 强杀恢复与防误伤 diff 全部干净。
+- [x] S1 已在 Linux 宿主机实测完毕，明确 `TrayIdle` 采用**单二进制双进程（`--tray` 常驻 + `--window` 按需拉起、关窗 `exit(0)`）**，并记录原生托盘表现（详见 [m0-spike-report.md](./m0-spike-report.md) §2.1）。
+- [x] S2 已在受限 Docker 环境完成 5 轮成对测试（`linux-gnu` `workers=2/4`）与 `concord-embed` 源码审计，冻结默认采用 **Concord 子进程侧车（`TOKIO_WORKER_THREADS=2`）**。
+- [x] 已锁定 `cpui 0.4.3` / `concord v0.1.1+3` 实验坐标与 `xtask` 驱动方式（Rust 1.100+ 已由 `rustc 1.101.0` 核实）。
+- [x] S3 Linux Unix Socket（`SO_PEERCRED`）隔离、输入边界及用户态↔特权服务切换全部通过（Rust 单测 4/4 + Docker 11/11）。
+- [x] S4 Linux Docker TUN 20 次幂等循环、`SIGKILL` 残留 `ip rule` 发现、`RecoveryRequired` 定向清理与 `dummy99` 防误伤 diff 全部通过。
 
 ### 阶段 B（KVM Windows VM）
 - [ ] Windows Named Pipe DACL 跨用户拒绝与服务崩溃重连通过。

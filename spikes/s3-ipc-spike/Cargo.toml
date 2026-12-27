@@ -1,0 +1,6 @@
+[package]
+name = "s3-ipc-spike"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]

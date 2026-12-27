@@ -1,0 +1,8 @@
+[package]
+name = "s1-cpui-tray"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpui = "0.4"
+cpui-desktop = "0.4"
