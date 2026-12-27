@@ -1,18 +1,18 @@
 # cpclash 架构与性能方案
 
-> 状态：讨论收敛稿，尚未实现。本文区分已确认决策、推荐方案和 spike 待验证项。配套前端与交互方案见 [frontend-design-plan.md](./frontend-design-plan.md)；M0 实验执行与低成本环境策略见 [m0-spike-test-plan.md](./m0-spike-test-plan.md)。
+> 状态：讨论收敛稿，尚未实现（M0 阶段 A 已完成，Linux 实测结论已冻结）。本文区分已确认决策、推荐方案和待验证项。配套前端与交互方案见 [frontend-design-plan.md](./frontend-design-plan.md)；M0 实验执行与低成本环境策略见 [m0-spike-test-plan.md](./m0-spike-test-plan.md)；阶段 A 实测报告见 [m0-spike-report.md](./m0-spike-report.md)。
 >
 > 资料核查日期：2026-12-26；修订日期：2026-12-27。
 
 ## 结论摘要
 
-- **产品方向**：CPUI + Concord，Windows/macOS/Linux 桌面三端；TUN 是 v1 必备功能。
+- **产品方向**：CPUI + **v1 纯 Concord**，Windows/macOS/Linux 桌面三端；TUN 是 v1 必备功能。
 - **控制模型**：正交拆分 `CoreState`、`TakeoverMode (ManualPort | SystemProxy | Tun)` 与 `RoutingMode (Rule | Global | Direct)`，避免接管方式与分流策略耦合。
-- **进程与权限**：UI 全程普通权限；普通权限用户态直连开箱即用，启用 TUN 时按需引导安装一次 `cpclashd` 特权服务，两者复用同一受认证本地 IPC 协议。Windows core 的运行权限待 spike 决定。
-- **UI 生命周期与骨架**：5 个主视图（`Inspector` 收拢连接/日志/规则/DNS）+ `⌘K` 命令面板；v1 采用纯 OS 原生托盘菜单，关闭主窗口进入 `TrayIdle` 并释放渲染 Surface、退订高频视图。
-- **配置管道**：采用 `Base Profile + Override Layer → Compiled Config`，保留 `Last Known Good` 回滚快照，并支持三态校验（`Valid` / `ValidWithWarnings` / `Invalid`）与外部编辑器协同。
-- **Core 形态**：Concord 子进程作为隔离基线；`concord-embed` 作为性能候选，比较后再冻结默认形态。
-- **Engine 设计**：强类型命令、按领域划分的只读视图、有界更新、TUN 生命周期事务；UI 线程不执行阻塞工作。
+- **进程与权限**：UI 全程普通权限；普通权限用户态直连开箱即用，启用 TUN 时按需引导安装一次 `cpclashd` 特权服务，两者复用同一受认证本地 IPC 协议。Windows core 的运行权限待阶段 B spike 决定。
+- **UI 生命周期与骨架**：5 个主视图（`Inspector` 收拢连接/日志/规则/DNS）+ `⌘K` 命令面板；v1 采用纯 OS 原生托盘菜单。**M0 阶段 A 已冻结为单二进制双进程模型**（`--tray` 常驻无渲染器约 `8.25 MiB` 零泄漏 + `--window` 按需拉起约 `21 ms` 首帧、关窗直接 `exit(0)`）。
+- **配置管道与链式代理**：采用 `Base Profile + Override Layer → Compiled Config`（支持**三层渐进编辑 · 方案 C**：可视化开关 + `cpui::textarea` 轻量内置 Override 快编 + 外部编辑器协同），内置 **L0/L1 链式代理（`dialer-proxy` 可视化前置绑定与环路检测）**，保留 `Last Known Good` 回滚快照并支持三态校验。
+- **Core 形态**：**M0 阶段 A 已冻结 v1 默认采用 Concord 子进程侧车**（默认 `TOKIO_WORKER_THREADS=2`，空闲 `USS = 4.35 MiB`、`28.35 ms` 启动、`29–46 ms` 崩溃自愈，隔离 GPL 边界）；`concord-embed` 经源码审计不作为默认形态；第二内核（Mihomo 或 sing-box）推迟至 M3/v2+ 按产品定位评估。
+- **Engine 设计**：强类型命令、按领域划分的只读视图、有界更新、TUN 生命周期事务（含 `RecoveryRequired` 登记资源定向清理）；UI 线程不执行阻塞工作。
 - **性能预算**：早期绝对数字不设硬门槛。先在三端低配代表设备完成纵向原型和测量，再批准 L1/L0。
 
 ## 目录
@@ -48,7 +48,7 @@ cpclash 是一个使用 Rust 开发的 Windows、macOS、Linux 桌面代理客�
 |---|---|
 | 平台 | Windows、macOS、Linux 桌面三端 |
 | UI | CPUI，当前资料版本为 0.4.x；Apache-2.0 |
-| Core | Concord 是首个重点集成目标；Mihomo 是否进入 v1 由功能范围决定 |
+| Core | **v1 纯 Concord 子进程侧车**（默认 `TOKIO_WORKER_THREADS=2`，已由 M0 阶段 A 冻结）；第二内核（Mihomo 或 sing-box）推迟至 M3/v2+ 按产品定位评估 |
 | TUN | **必须进入 v1** |
 | 授权 | Concord 为 GPL-3.0-or-later，项目按 GPL-3.0-or-later 规划；发版前仍需审计完整依赖树 |
 | 特权体验 | 用户接受安装一次特权服务；UI 保持普通权限 |
@@ -57,17 +57,17 @@ cpclash 是一个使用 Rust 开发的 Windows、macOS、Linux 桌面代理客�
 | 代理控制模型 | 正交拆分 `CoreState`、`TakeoverMode (ManualPort \| SystemProxy \| Tun)` 与 `RoutingMode (Rule \| Global \| Direct)` |
 | 零提权开箱体验 | 普通权限用户态直连开箱即用（`ManualPort` / `SystemProxy`）；开启 `TUN` 时再按需引导安装一次 `cpclashd` 特权服务，共享同一本地 IPC 协议 |
 | UI 骨架与托盘 | 5 个主视图（`Inspector` 收拢连接/日志/规则/DNS）+ `⌘K` 命令面板；v1 采用纯 OS 原生托盘菜单（快控浮窗排入 v1.1）；详见 [frontend-design-plan.md](./frontend-design-plan.md) |
-| 配置编辑策略 | 可视化常用 Override 覆写开关 + 外部编辑器打开原文件 + 变更感知与三态校验（v1 不内置代码编辑器） |
+| TrayIdle 生命周期 | **单二进制双进程**：`--tray` 常驻（无 `FontSystem`/渲染器，约 `8.25 MiB` 零泄漏）+ `--window` 按需拉起、关窗直接 `exit(0)`（取代单进程隐藏/重建窗口） |
+| 链式代理 | **L0（链路展示）+ L1（基于 Override 层的可视化 `dialer-proxy` 前置绑定与环路检测）**纳入 v1 |
+| 配置编辑策略 | **三层渐进（方案 C）**：可视化 Override 开关 + `cpui::textarea` 轻量内置 Override 快编（配合 `~2 ms` Dry-Run 校验，超阈值提示外编）+ 外部编辑器打开原文件与变更感知 |
 | 构建与自动化 | 统一采用 Rust `xtask`（`cargo xtask`）编排构建、spike 与打包任务，不使用手写 `cmake`/`ninja` 编排脚本 |
 | Git 分支策略 | `main` 仅用于发版；`dev` 作为默认开发分支；M0 等实验分支从 `dev` 切出 |
 
 ### 推荐但尚未冻结
 
-1. v1 的 UI 与 Engine 通过**受认证的本地 IPC**通信。TUN 服务使这成为真实的进程 seam。
-2. 以 `cpclashd` 管理 TUN、core 生命周期和唯一 TUN owner；UI 不提权。
-3. Concord 子进程作为安全与故障隔离基线，同时用 `concord-embed` 做对照 spike。
-4. 只有在权限、TUN、稳定性和低配设备资源收益都通过验证后，才考虑把 embed 设成默认。
-5. 所有未经 cpclash 原型测量的绝对性能数字均不作为硬预算。
+1. Windows core 最低所需权限与设备交接路径（待阶段 B KVM Windows VM 实测后冻结）。
+2. macOS `utun`、DNS 恢复与菜单栏托盘验收（待阶段 C 真机/云 Mac 验收）。
+3. 所有未经实体低配代表设备测量的绝对性能数字（L1/L0 预算）均不作为硬门槛。
 
 ## 3. 重要技术核查与约束
 
@@ -86,7 +86,11 @@ Embed 的工程约束：
 - 当前 Concord workspace 要求 Rust 1.100（已核实：当前开发环境 `rustc 1.101.0` 满足要求），且 `concord-embed` 标记为 `publish = false`；
 - 构建包含原生依赖。使用时固定 tag/commit、锁定 `Cargo.lock`，升级时运行 adapter contract tests。
 
-Concord 子进程路径包含长度前缀 JSON 帧和 session-token 握手。若选择子进程，应复用其认证与传输约定。
+Concord 子进程路径包含长度前缀 JSON 帧（`u32 LE`）和 `concord-ipc/1` HMAC-SHA256 双向握手。**M0 阶段 A 已完成实测与源码审计**：
+
+- `config.apply` 后必须显式调用 **`engine.start`** 才会打开代理监听端口；
+- 官方 `v0.1.1+3` `x86_64-unknown-linux-gnu` 动态依赖 **`GLIBC_2.38+`**（Ubuntu 24.04+、Arch/CachyOS 可直接运行，Debian 12 glibc 2.36 无法直接运行）；`x86_64-unknown-linux-musl` 动态依赖 `/lib/ld-musl-x86_64.so.1`、`libstdc++.so.6` 与 `libgcc_s.so.1`（并非纯静态链接），Linux 打包分发须明确目标 libc 基线；
+- `concord-embed` 源码审计确认其面向移动端 C ABI，硬编码 `privileged: false` 且 `Process::start` 修改全局 `panic::set_hook`、`tracing` 与 `SIGPIPE`；结合侧车实测极低占用（空闲 `USS = 4.35 MiB`、`28.35 ms` 启动、`29–46 ms` 自愈），**v1 冻结采用 Concord 子进程侧车**。
 
 ### 3.2 TUN 的平台差异
 
@@ -128,7 +132,7 @@ flowchart LR
 
 进程拓扑是部署建议，不要求第一步就拆成多个 Cargo crate。`cpclashd` / Engine 支持**用户态直连**（普通权限开箱即用 `ManualPort` / `SystemProxy`）与**特权服务**（按需安装以管理 `TUN`）双托管形态，两者对外暴露同一套版本化本地 IPC 协议，确保 UI 无需分支业务逻辑。服务必须保证单一 TUN owner；profile、连接数据和 IPC 权限按用户隔离。服务不监听未认证 TCP 端口。
 
-UI 生命周期明确划分为三态并与 IPC `ViewMask` 强联动：`ActiveWindow`（主窗活跃，仅订阅当前可见页面视图）、`TrayIdle`（主窗关闭后的纯托盘静默态，销毁或释放主窗渲染 Surface 并退订高频流），以及 v1.1 规划的 `QuickPanel`（仅弹起期间按需订阅极轻摘要与置顶策略组）。
+UI 生命周期已由 M0 S1 实测冻结为**单二进制双进程模型**并与 IPC `ViewMask` 强联动：`--tray` 常驻进程（不加载 `FontSystem`/渲染器，仅订阅极轻摘要，实测约 `8.25 MiB PSS` 且连续 6 轮零泄漏）；`--window` 子进程在用户点击托盘时按需拉起（实测冷启首帧 `20.4–22.3 ms`），关闭主窗口直接 `exit(0)` 由操作系统 100% 回收渲染缓冲与 glibc `[heap]`。v1.1 规划按需扩展 `QuickPanel`。
 
 ### 4.2 Engine module 与 interface
 
@@ -231,7 +235,7 @@ stateDiagram-v2
     Recovering --> RecoveryRequired: 仍有资源未确认
 ```
 
-TUN 启用按事务处理：验证能力与 profile → 获取机器级 TUN owner 锁 → 建立或交接设备 → 配置路由和 DNS → core 确认 ready → 报告 `Active`。失败时逆序回滚。停用时等待设备、路由和 DNS 清理完成。清理未确认前不得直接重试；服务重启进入 `RecoveryRequired` 检查登记资源，不按名称清理其他 core 的路由。
+TUN 启用按事务处理：验证能力与 profile → 获取机器级 TUN owner 锁 → 建立或交接设备 → 配置路由和 DNS → core 确认 ready → 报告 `Active`。失败时逆序回滚。停用时等待设备、路由和 DNS 清理完成。清理未确认前不得直接重试；服务重启进入 `RecoveryRequired` 检查登记资源，不按名称清理其他 core 的路由。M0 S4 已实测证实：Linux 上 `SIGKILL` 强杀 Concord 后，虽然网卡与 table 2022 路由自动回收，但 **8 条 `ip rule`（优先级 `9000–9010`，含 `[detached]` 条目）会永久残留**，通过持久化登记资源定向清理后可 100% 恢复基线且零误伤无关接口。
 
 ```mermaid
 sequenceDiagram
@@ -286,7 +290,8 @@ sequenceDiagram
 | 功能 | v1 建议 |
 |---|---|
 | TUN / 系统代理 | 必须；用统一模式状态机、服务授权、回滚和三端测试 |
-| Profile 导入、覆写、校验、应用 | 必须；`Base Profile + Override Layer → Compiled Config`，保留 `Last Known Good` 一键回滚；Dry-Run 采用 `Valid / ValidWithWarnings / Invalid` 三态校验并呈现 Concord Warning；支持外部编辑器修改原文件与保存变更感知 |
+| Profile 导入、覆写、校验、应用 | 必须；`Base Profile + Override Layer → Compiled Config`，保留 `Last Known Good` 一键回滚；Dry-Run 采用 `Valid / ValidWithWarnings / Invalid` 三态校验并呈现 Concord Warning；**方案 C 三层渐进编辑**（可视化 Override 开关 + `cpui::textarea` 轻量内置 Override 快编配 `~2 ms` 校验 + 外部编辑器修改原文件与保存变更感知） |
+| 链式代理（`dialer-proxy`） | 必须（**L0 + L1**）；原生透传 Concord `dialer-proxy`，在 Override 层提供可视化前置代理绑定（支持多跳与环路检测），在节点/连接详情展示完整跳数链路，前置节点缺失时输出告警 |
 | 订阅更新 | 基本更新、进度、错误、取消；订阅更新不得覆盖独立 Override 层；复杂转换可分阶段 |
 | 代理组与节点选择 | 必须；显示能力和选择状态 |
 | 延迟测试 | 必须；并发受限，可取消，不阻塞 UI 命令 |
@@ -297,7 +302,7 @@ sequenceDiagram
 | 一键链路自检（Diagnostic Probe） | 必须；核验内核运行、本地端口、OS 系统代理/TUN 状态、DNS 解析与节点连通性 |
 | 托盘与快捷控制 | 必须；v1 采用 `cpui-desktop` 纯 OS 原生托盘菜单 + `⌘K` 全局命令面板；紧凑快控浮窗（Quick-Popover）排入 v1.1 |
 | MITM/mesh/脚本编辑 | v2+；但若 core 高权限运行，脚本安全策略必须在 v1 做决定 |
-| Mihomo adapter | 确认用户需要的配置/功能后决定是否纳入 v1，不为“可插拔”提前实现完整层 |
+| 第二内核 adapter（Mihomo / sing-box） | v1 专注纯 Concord；v2+ / M3 按长期产品定位再评估选型（同生态兜底选 Mihomo，跨生态互补选 sing-box），不为“可插拔”提前实现抽象层 |
 
 ## 7. 性能预算方法
 
@@ -384,23 +389,23 @@ flowchart LR
 - 建立多平台宏基准、首版 `budget.toml` 和夜间回归报告。
 - 根据实测冻结 L1/L0；未通过时先优化热点或缩小 v1 范围。
 
-### M3：第二 core 与扩展
+### M3：第二内核与扩展（v2+）
 
-- 仅在 v1 产品范围需要时实现 Mihomo adapter，并定义 degraded/unsupported 行为。
+- v1 保持纯 Concord；v2+ 仅在明确产品定位后评估引入 Mihomo（Clash 同生态兜底）或 sing-box（跨生态原生 JSON 支持），并定义 degraded/unsupported 行为。
 - MITM、mesh 和更细的规则/provider 管理进入后续版本，各自维护资源和安全预算。
 
 ## 10. Spike 验收清单
 
-- [ ] 三端服务安装/升级/卸载和用户身份 IPC 已验证。
-- [ ] UI 全程普通权限，IPC 无任意命令、raw RPC 或任意文件访问。
-- [ ] TUN 启停重复执行安全；失败回滚和网络恢复有自动化测试。
-- [ ] 机器级单一 TUN owner 生效；不误清理其他 core 的资源。
-- [ ] Windows core 最低所需权限有实测记录和明确选择。
+- [ ] 三端服务安装/升级/卸载和用户身份 IPC 已验证（Linux 阶段 A 已测，详见 [m0-spike-report.md](./m0-spike-report.md)；Win/macOS 待阶段 B/C）。
+- [x] UI 全程普通权限，IPC 无任意命令、raw RPC 或任意文件访问（Linux 阶段 A S3 已通过：Rust 单测 4/4 + Docker 多账号负向测试 11/11）。
+- [ ] TUN 启停重复执行安全；失败回滚和网络恢复有自动化测试（Linux 阶段 A S4 已通过：20 次循环零残留、`SIGKILL` 8 条残留 `ip rule` 定向恢复成功、零误伤；Win/macOS 待阶段 B/C）。
+- [x] 机器级单一 TUN owner 生效；不误清理其他 core 的资源（Linux 阶段 A S4 已验证 `dummy99` 防误伤）。
+- [ ] Windows core 最低所需权限有实测记录和明确选择（待阶段 B KVM Windows VM）。
 - [ ] profile、provider、证书、模块的服务访问范围与脚本风险已评审。
-- [ ] Concord embed 与子进程在同一基准上完成对比；默认选择有数据支撑。
-- [ ] UI、服务、core 的内存、CPU、启动和 TUN 时延均分项记录。
-- [ ] 普通权限用户态直连开箱即用与按需安装 `cpclashd` 服务切换流程已验证，共享同一 IPC 协议。
-- [ ] 关闭主窗口进入 `TrayIdle`（销毁 vs 隐藏 window）的内存回收与高频流退订已实测记录。
+- [x] Concord embed 与子进程已完成审计与基准评估；默认选择 **Concord 子进程侧车（`TOKIO_WORKER_THREADS=2`）** 有实测数据支撑（见 [m0-spike-report.md](./m0-spike-report.md) §2.2）。
+- [ ] UI、服务、core 的内存、CPU、启动和 TUN 时延均分项记录（Linux 阶段 A 已记录，Win/macOS 待阶段 B/C）。
+- [x] 普通权限用户态直连开箱即用与按需安装 `cpclashd` 服务切换流程已验证，共享同一 IPC 协议（Linux 阶段 A S3 已通过，切换 `30.27 ms` / 重连 `41.20 ms`）。
+- [x] `TrayIdle` 内存策略与高频流退订已实测并冻结为单二进制双进程模型（Linux 阶段 A S1 已通过：`8.25 MiB PSS`、6 轮 0 泄漏、冷启 `20.4–22.3 ms`）。
 - [ ] 基于测量噪声设置的第一版预算已批准，未测数字仍标为假设。
 
 ## 参考资料
